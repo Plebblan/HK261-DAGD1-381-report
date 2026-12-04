@@ -1,0 +1,14 @@
+\section*{Tóm tắt}
+\thispagestyle{empty}
+
+\noindent\textbf{Abstract.} Authorization and business-logic flaws, such as broken object-level authorization (BOLA), broken function-level authorization (BFLA), excessive data exposure and mass assignment, cross-tenant access, and illegal workflow transitions, remain among the most damaging weaknesses of modern multi-tenant Web APIs. They are also hard to find automatically, because they depend on \emph{who} calls an operation, \emph{which object} is touched, and \emph{what state} the object is in, none of which an OpenAPI schema describes.
+
+This project designs a controlled, stateful, and replayable testing framework for such flaws. The system takes only three inputs (an OpenAPI specification, passive HTTP traffic in HAR form, and an environment inventory), builds a Role--Session--Object (RSO) topology and a business state graph from them, and generates targeted cross-actor and cross-state probes by deterministic template mutation. Every request leaves the system through a default-deny safety gateway with generated allowlists, budgets, audit records and a kill switch. Verdicts (\code{violation}, \code{safe}, \code{needs\_review}) come from differential-authorization, property-policy and state-invariant oracles and require effect evidence rather than HTTP status codes alone.
+
+The current deliverable covers the survey, the research boundary, the architecture, and an initial implementation of the safety gateway, HAR and inventory ingestion, OpenAPI loading, allowlist generation, persistent evidence storage, and a lab evaluation harness with white-box ground truth for crAPI, TenantDesk, Shopflow and a custom application. Model synthesis, probing and oracles are the next steps; an AI-assisted planner/ranker is deferred to Phase 2.
+
+\medskip
+\noindent\textbf{Keywords:} API security testing, BOLA, BFLA, multi-tenancy, stateful testing, test oracle, safety gateway, OpenAPI, HAR.
+
+\clearpage
+\pagenumbering{arabic}

@@ -1,0 +1,74 @@
+\section{Implementation and experiments}
+\label{sec:impl}
+
+This chapter reports the initial implementation delivered for the Đồ án chuyên ngành. It states what exists, what is a scaffold, and what is still to be built, so that Chapter~\ref{sec:eval} can be read against it.
+
+\subsection{Environment and lab targets}
+The tool is a Python package (\code{hk261-dagd1-381}, Python $\geq$ 3.11) built with \code{setuptools}. Four lab targets are configured under \code{config/<target>/} with a gateway profile and an environment inventory each:
+\begin{itemize}
+    \item \textbf{crAPI} (OWASP), a vulnerable-by-design microservice application; no tenant model, static flaw catalog.
+    \item \textbf{TenantDesk} and \textbf{Shopflow}, two multi-tenant applications with seeded actors (e.g.\ in TenantDesk an admin, an agent and a member in tenant \emph{acme}, plus anonymous), seeded objects, runtime flaw flags and benign counterparts.
+    \item \textbf{custom}, a further multi-tenant application with its own policy, state graph and flaw catalog.
+\end{itemize}
+Each profile fixes the upstream host, so a caller cannot supply a destination; listeners are bound to loopback and only synthetic accounts are used. Credentials are never stored in the inventory; they are referenced by environment-variable name.
+
+\subsection{Implementation status}
+Table~\ref{tab:status} lists each module with its current state. Line counts are approximate and exclude tests.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.17\textwidth}Xr}
+\toprule
+\textbf{Module} & \textbf{State and content} & \textbf{LoC} \\
+\midrule
+\code{common} & Types, hashing, ids, config, logging; redaction implemented as a first version, to be completed & 340 \\
+\code{store} & SQLite schema, store, durable writer with retry, export & 1\,160 \\
+\code{spec} & OpenAPI loader to normalized operations; \code{analyzer/} package still a stub & 360 \\
+\code{allowlist} & Builds a target-scoped allowlist from the OpenAPI document and gateway config & 120 \\
+\code{gateway} & Pure \code{decide()}: kill switch, scope, allowlist match, undocumented-operation policy, destructiveness and approval, default budgets, kill-switch class & 210 \\
+\code{proxy} & mitmproxy addon (audit, budget and rate verdicts, run directory), run entry point, HAR import/export, \code{SafetyGateway} client, actor resolution & 1\,740 \\
+\code{ingest} & HAR parsing, importer, ingestion stage with actor attribution and token binding; conversion of XML HAR exports to HAR 1.2 JSON & 1\,020 \\
+\code{inventory} & Inventory loader and validation (actors, hosts, credential sources, token patterns) & 530 \\
+\code{capture} & Optional crawler and field-access script (capture assistant) & 490 \\
+\code{control} & FastAPI: health, findings listing, kill-switch get/put; UI placeholder & 80 \\
+\code{model}, \code{planting}, \code{inference}, \code{probes}, \code{oracle}, \code{pipeline} & Package stubs only; not yet implemented & $\approx$0 \\
+\code{restoration} & Stub; the per-app state-restoration trigger awaits a supervisor decision & $\approx$10 \\
+\bottomrule
+\end{tabularx}
+\caption{Implementation status of \code{src/}}
+\label{tab:status}
+\end{table}
+
+The test suite defines 123 test functions across the gateway policy engine, allowlist builder, spec loader, inventory, HAR ingestion, writer retry, proxy end-to-end, HAR import, redirect handling, run-ID handling, and the lab evaluation suite and trace flags. \todo{Run the suite on a clean environment and record the pass count here; it was not executed while drafting this report.}
+
+\subsection{What the current build can do}
+\medskip\noindent\textbf{Allowlist generation and policy decision.} Given a target's OpenAPI document and gateway profile, the allowlist builder produces \code{allowlist.generated.json}, a target-scoped artifact carrying an allowlist hash. The policy engine blocks requests when the allowlist is missing, the path is invalid, the kill switch is on, or the host is out of scope; blocks undocumented operations unless the configured policy allows them; and blocks write operations whose destructiveness tag is unknown, disabled or not enabled unless a pre-configured approval pattern matches. Each blocked request keeps its own verdict reason.
+
+\medskip\noindent\textbf{Traffic path and audit.} A mitmproxy-based reverse-proxy addon applies the engine, enforces request and rate budgets, writes events to the SQLite store, and exports a trace at shutdown. RunTrace (lab tooling that lives outside \code{src/}) is a DSL-driven client that sends scripted multi-actor sequences through the gateway and serves as the HAR emitter for applications without a front end. An in-process \code{SafetyGateway} client implements the target design in which the client is the only outbound HTTP path; the project is moving traffic generation to this client and keeping mitmproxy as lab-only recorder.
+
+\medskip\noindent\textbf{Ingestion.} The HAR importer attributes each exchange to an actor from the inventory's identifiers and token patterns, redacts query parameters, and records the exchange as an imported event (\code{origin=import}), kept separate from forwarded traffic.
+
+\subsection{Experiments run so far}
+The experiments so far validate the evaluation substrate rather than the detector. For each lab target the evaluation pipeline (\code{evaluate/run\_pipeline.py}) builds white-box truth, hashes its sources, and writes a manifest. Table~\ref{tab:truth} gives the counts of the audit run of 2 December 2026.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lrrr}
+\toprule
+\textbf{Target} & \textbf{RSO cases} & \textbf{Flow cases} & \textbf{Labelled flaw cases} \\
+\midrule
+custom & 232 & 24 & 30 \\
+TenantDesk + Shopflow & 173 & 20 & 43 \\
+crAPI & 9 & 11 & 9 \\
+\bottomrule
+\end{tabular}
+\caption{Ground-truth counts generated by the audit run (\code{audit-20261202-*}). For custom, flaws are runtime-flag conditioned and none was enabled in this run.}
+\label{tab:truth}
+\end{table}
+
+The labelled cases cover all five families: the TenantDesk/Shopflow truth has 9 F1, 8 F2, 9 F3, 8 F4 and 9 F5 cases; the custom catalog has 3 F1, 5 F2, 8 F3, 10 F4 and 4 F5; the crAPI catalog has 3 F1, 1 F2, 4 F3 and 1 F5 (no F4, because crAPI has no tenants). \todo{State how benign twins are counted in these totals.} Mock suites for each target and a universal suite schema define how generated cases are fed to an executor.
+
+\subsection{Remaining work for the graduation project}
+Implement the analyzer (operation and field classes, dependency graph, flows) and model freeze; planting and GET-first inference; calibration and the F1--F5 probe templates; the three oracles and the findings queue; the pipeline runner; and a decision on state restoration. Complete redaction and finish the migration of all system traffic to the single gateway client.

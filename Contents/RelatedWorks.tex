@@ -1,0 +1,65 @@
+\section{Related works}
+\label{sec:related}
+
+This chapter organizes prior work as a taxonomy (Table~\ref{tab:taxonomy}), and for each branch states what problem it solves and what remains unsolved for stateful, multi-actor authorization and business-logic testing. Admission rule: an item is included if it is an open-source framework or a published paper proposing a solution to part of the problem. The literature map is kept in the project's working survey; entries that were only known through other papers are not cited here. \todo{Re-verify each cited entry against the full text before submission; several are currently verified from abstracts and project pages only.}
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabularx}{\textwidth}{lXX}
+\toprule
+\textbf{Branch} & \textbf{Representative work} & \textbf{Main focus} \\
+\midrule
+S. Surveys and benchmarks & Golmohammadi et al.; Zhang and Arcuri; vulnerable-by-design APIs (crAPI, VAmPI, \dots) & Field overview, open problems, corpora \\
+A. Spec-driven stateful REST generators & RESTler, Morest, RestTestGen, RESTest, Schemathesis, EvoMaster & Valid request sequences and general fault finding \\
+B. Learning-based and LLM-assisted testers & ARAT-RL, DeepREST, APIRL, AutoRestTest, LlamaRestTest & Better exploration and value generation \\
+C. Security-oriented REST testing & RESTler checkers, EvoMaster security phase, mass-assignment testing & Access-policy and injection oracles \\
+D. Web-app access-control scanners & Differential scanners and stateful crawlers & Broken access control in web front ends \\
+E. Practitioner tooling & Autorize, AuthMatrix, ZAP access-control add-on & Manual-assisted role comparison \\
+F. Commercial products & Closed-source API security scanners & Not analysed (lower priority) \\
+\bottomrule
+\end{tabularx}
+\caption{Taxonomy of related work}
+\label{tab:taxonomy}
+\end{table}
+
+\subsection{Surveys and benchmark corpora}
+Golmohammadi et al.\ survey REST API testing and note that the dominant oracle in the literature is the \code{5xx} status code \cite{golmohammadi2023}. Zhang and Arcuri compare seven fuzzers on 19 APIs and report that many systems stay below 50\% line coverage even in white-box mode \cite{zhang2023open}; their protocol (repeated runs with confidence intervals) is the methodological precedent for our evaluation. Vulnerable-by-design applications such as crAPI are widely used as targets, but, as far as our survey shows, none offers multi-tenant stateful ground truth with benign twins. \todo{Back this statement with an explicit corpus table.}
+
+\subsection{Spec-driven stateful REST generators}
+\textbf{RESTler} compiles an OpenAPI document into a grammar of requests with producer--consumer dependencies, then searches request sequences while pruning those that the service refuses \cite{atlidakis2019}. Its security checkers (use-after-free, resource-leak, resource-hierarchy and user-namespace rules) send extra requests after a successful sequence \cite{godefroid2020}. \emph{Unsolved:} the user-namespace rule assumes strict isolation and ignores legitimate cross-user rights such as administrators; there is no model of roles, tenants or business states.
+\textbf{Morest} builds a property graph of the service from OpenAPI and updates it from responses \cite{morest2022}; the self-correcting graph inspires our ``observed may propose, not promote'' rule, but it has no authorization notion.
+\textbf{RestTestGen} uses an operation dependency graph and pluggable strategies, including mass-assignment testing \cite{corradini2022}. \textbf{RESTest} adds inter-parameter dependency constraints to avoid syntactically valid but dependency-violating requests \cite{martinlopez2020}. \textbf{Schemathesis} derives property-based tests from schemas and applies generic checks; its stateful mode relies on OpenAPI \emph{links}, which are rarely present in real specifications \cite{hatfielddodds2022}.
+\textbf{EvoMaster} is the closest published system to our differential core. Its security extension takes credentials for at least two users, re-executes sliced and spliced tests with another user or no credentials, and applies nine oracles (e.g.\ missed authorization checks, existence leakage via \code{403} vs.\ \code{404}, anonymous modification) without a formal policy \cite{evomaster2019,sahin2026}. \emph{Unsolved:} verdicts rest on status-code patterns and HTTP semantics (an error with \code{200} produces noise), and there is no tenant, ownership or business-state model; the authors also report that many oracles need a prior \code{2xx} call and that black-box runs break when endpoints change login credentials.
+
+\subsection{Learning-based and LLM-assisted testers}
+ARAT-RL uses Q-learning to prioritize operations and parameters \cite{kim2023}; DeepREST learns operation order and implicit constraints with deep RL \cite{corradini2024}; APIRL pre-trains a transformer on JSON to mutate requests \cite{foley2025}; AutoRestTest combines a semantic property dependency graph, multi-agent RL and LLM-generated values \cite{kim2025}; LlamaRestTest shows that small fine-tuned local models suffice for value and dependency suggestions \cite{kim2025llama}. \emph{Unsolved:} rewards are coverage or new \code{5xx} responses. None optimizes the discovery of valid authorization or business-logic violations under a request budget, and none has an actor concept or authorization oracle. This is the cleanest differentiator for our Phase~2 planner, and the reason Phase~1 builds budgeted, replayable infrastructure first.
+
+\subsection{Security-oriented, web-app and practitioner tools}
+Beyond RESTler and EvoMaster, security-oriented work covers BOLA/BFLA-specific checkers, mass assignment, injection and SSRF, and excessive data exposure; web-application scanners and stateful crawlers address broken access control through differential comparison of sessions; practitioner tools such as Autorize, AuthMatrix and the ZAP access-control add-on replay requests under different roles and compare responses. \emph{Unsolved:} they either check static role permissions without state context, or execute sequences without tracking multi-tenant object ownership. They also generally lack a safety layer with budgets and audit. \todo{Add citations after the full-text read of the BOLA/BFLA and web-app scanner papers.}
+
+\subsection{Capability comparison and remaining gap}
+Table~\ref{tab:matrix} summarizes the comparison at the level of capabilities established above. ``Partial'' means the capability exists in a limited form described in the text.
+
+\begin{table}[h]
+\centering
+\scriptsize
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.2\textwidth}cccccc}
+\toprule
+\textbf{Approach} & \textbf{Seq.} & \textbf{Multi-actor} & \textbf{Owner/ tenant} & \textbf{Business state} & \textbf{Authz oracle} & \textbf{Effect evidence} \\
+\midrule
+RESTler & Yes & Partial & No & No & Partial & Partial \\
+Schemathesis & Partial & No & No & No & No & No \\
+RestTestGen & Yes & No & No & No & Partial & No \\
+EvoMaster (security) & Yes & Yes & No & No & Yes & Partial \\
+RL/LLM testers & Yes & No & No & No & No & No \\
+Practitioner tools$^{\dagger}$ & No & Yes & No & No & Yes & Partial \\
+\midrule
+\textbf{This project (design)} & Partial & Yes & Yes & Yes & Yes & Yes \\
+\bottomrule
+\end{tabularx}
+\caption{Capability matrix. $^{\dagger}$From tool documentation; to be verified. The last row is the target design; Chapter~\ref{sec:impl} states what is implemented.}
+\label{tab:matrix}
+\end{table}
+
+The remaining gap is the \emph{combination}: multi-actor topologies, object ownership, tenant isolation, business state graphs and differential, effect-based oracles, all under a safety gateway and evaluated on ground truth with benign twins. This gap motivates the solution in Chapter~\ref{sec:solution}.

@@ -1,0 +1,85 @@
+\section{Background and prerequisites}
+\label{sec:background}
+
+\subsection{REST APIs and the OpenAPI specification}
+A REST API exposes \emph{operations} (an HTTP method on a path template such as \code{GET /orders/\{id\}}) that create, read, update or delete \emph{resources}. The OpenAPI specification describes operations, parameters, request and response schemas, and declared security schemes in a machine-readable form. Two derived notions are central to stateful testing. A \emph{producer--consumer dependency} links an operation that returns an identifier (\code{POST /orders} returns \code{order.id}) to an operation that needs it (\code{GET /orders/\{id\}}); chaining them yields \emph{request sequences} that are valid with respect to server state. OpenAPI itself, however, says nothing about who may call an operation, who owns an object, or which states an object may be in.
+
+\subsection{Authorization in multi-actor, multi-tenant systems}
+\emph{Authentication} establishes who the caller is; \emph{authorization} decides what the caller may do. Three common mechanisms matter here: role-based access (a role grants functions), ownership (a user may touch objects they own), and tenant isolation (objects of one tenant are invisible to another). Authorization must be enforced at several levels: the \emph{object} (may this actor access this instance), the \emph{function} (may this role call this operation), and the \emph{property} (may this actor read or write this field). Flaws appear when a check is missing at any of these levels, or when a workflow permits a state transition that should be refused.
+
+\subsection{OWASP API Security Top 10 and the project taxonomy}
+The project adopts the four OWASP API Security Top 10 (2023) risks that require stateful context \cite{owasp2023} and splits tenant isolation out as its own family, giving five families (Table~\ref{tab:families}). Each family is tied to a required model and an oracle type, following the lineage \emph{risk $\rightarrow$ security property $\rightarrow$ required model $\rightarrow$ oracle $\rightarrow$ normalized evidence}.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabularx}{\textwidth}{llXl}
+\toprule
+\textbf{ID} & \textbf{Family} & \textbf{Typical test} & \textbf{Oracle} \\
+\midrule
+F1 & BOLA / IDOR (API1) & A non-owner in the same tenant, or an anonymous actor, requests the owner's object & Differential authz. \\
+F2 & BFLA (API5) & A low-privilege role calls a function reserved for a higher role & Differential authz. \\
+F3 & BOPLA (API3) & Read: response has fields outside the actor's allowed set. Write: a non-writable property changes (mass assignment) & Property-policy diff \\
+F4 & Tenant isolation & A tenant-1 actor reads or lists a tenant-2 object & Differential authz. \\
+F5 & Workflow abuse (API6) & An illegal or out-of-order state transition is accepted & State invariant \\
+\bottomrule
+\end{tabularx}
+\caption{Flaw families of the frozen taxonomy}
+\label{tab:families}
+\end{table}
+
+Taxonomy decisions used throughout the report: exactly one primary family per flaw instance; \code{anonymous} is a regular actor of the role matrix; \code{401}, \code{403} and \code{404} are equivalent \emph{safe} outcomes for deny checks unless the application's policy says otherwise; F5 covers state transitions only, not volume or rate abuse; and read-only leaks count as findings.
+
+\subsection{The Role--Session--Object model and the business state graph}
+Let $U$ be users, $R$ roles, $T$ tenants. An \emph{actor} is $a=(u,r,t)$. A \emph{session} $s$ is bound to exactly one actor and carries a credential (never stored in clear). An \emph{object} is $o=(\mathit{type},\mathit{id},\mathit{owner},\mathit{tenant},\mathit{state})$. An \emph{action} $x$ is an operation together with its parameters. The intended access policy is a partial function
+\begin{equation}
+\mathit{Expected}: S \times X \times O \;\rightarrow\; \{\mathit{allow},\mathit{deny},\bot\},
+\end{equation}
+where $\bot$ means \emph{unknown}, which the system must treat as \code{needs\_review} and never as deny.
+
+The \emph{business state graph} is a labelled directed graph $G_B=(Q,\Delta)$ whose nodes are object states and whose edges are transitions $\delta=(q,x,q')$ with preconditions, postconditions and invariants. Figure~\ref{fig:rso} shows both structures for a small order example.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  node distance=8mm and 12mm,
+  box/.style={draw, rounded corners, minimum height=7mm, inner sep=3pt, font=\small, align=center},
+  st/.style={draw, circle, minimum size=9mm, font=\scriptsize, inner sep=1pt},
+  arr/.style={->, >=stealth, thick}]
+  \node[box] (role) {Role: customer};
+  \node[box, right=of role] (sess) {Session A};
+  \node[box, right=of sess] (obj) {Object: order \#101\\owner = user\_01, tenant = A};
+  \draw[arr] (role) -- node[above, font=\scriptsize]{has} (sess);
+  \draw[arr] (sess) -- node[above, font=\scriptsize]{owns} (obj);
+  \node[st, below=14mm of role, xshift=10mm] (c) {CREATED};
+  \node[st, right=18mm of c] (p) {PAID};
+  \node[st, right=18mm of p] (s) {SHIPPED};
+  \draw[arr] (c) -- node[above, font=\scriptsize]{pay} (p);
+  \draw[arr] (p) -- node[above, font=\scriptsize]{ship (admin)} (s);
+  \draw[arr, dashed, red] (c) to[bend right=40] node[below, font=\scriptsize]{ship (illegal)} (s);
+  \draw[dotted] (obj.south) -- ++(0,-4mm) -| node[pos=0.2, above, font=\scriptsize]{current state} (p.north);
+\end{tikzpicture}\vspace{9mm}
+\caption{Role--Session--Object topology (top) and business state graph (bottom). The dashed edge is a transition the oracle must see refused.}
+\label{fig:rso}
+\end{figure}
+
+\subsection{Test oracles}
+A test \emph{oracle} decides whether an executed probe reveals a violation. Checking only that an HTTP status is not \code{5xx} is insufficient for authorization. The project uses three oracle types.
+\begin{itemize}
+    \item \textbf{Differential authorization.} Run the same operation as a \emph{reference} actor that policy allows and as a \emph{test} actor that policy denies. A violation is a test-actor outcome that is not a safe response (a \code{2xx} with the object's data, or a state change).
+    \item \textbf{Property-policy diff.} Compare the fields in a response (read) or the fields changed after a write with the actor's allowed field set.
+    \item \textbf{State invariant.} Attempt a transition and check that it is refused or that the declared invariants hold afterwards.
+\end{itemize}
+Every verdict is one of \code{violation}, \code{safe}, \code{needs\_review}, and a \code{violation} must carry redacted request and response, status, body diff, before/after state, test actor, seed, and a raw-content hash.
+
+\subsection{Passive traffic, proxies and the safety gateway}
+A HAR file records HTTP exchanges captured from a browser or a proxy. It reveals real valid sequences, how identifiers flow between requests, and parameters absent from the OpenAPI document, but it is evidence, not policy, and must be parsed defensively. A \emph{safety gateway} is a policy enforcement point between the tester and the target: it applies scope rules, an allowlist, budgets and approvals, records an audit trail, and can halt traffic. These are the execution-control principles that NIST SP~800-115 requires of technical security testing \cite{nist800115}: planning and scope control, controlled execution, evidence preservation and repeatability.
+
+\subsection{Cyber range, ground truth and metrics}
+Evaluation uses a \emph{cyber range}: intentionally vulnerable applications with seeded accounts, objects and a state-reset mechanism. Ground truth is white-box knowledge of which flaws are planted and which cases are benign, kept apart from the tool. For a set of cases, with $TP$, $FP$, $FN$, $TN$ counted against that truth,
+\begin{equation}
+\mathrm{Precision}=\frac{TP}{TP+FP},\quad
+\mathrm{Recall}=\frac{TP}{TP+FN},\quad
+\mathrm{FPR}=\frac{FP}{FP+TN}.
+\end{equation}
+Precision and false-positive cost are the primary optimization target; coverage of operations, roles and states is reported alongside.

@@ -1,0 +1,77 @@
+\section{Introduction}
+\label{sec:intro}
+
+\subsection{Motivation and problem statement}
+Web applications today are mostly thin clients over HTTP APIs, and those APIs are multi-actor and multi-tenant: customers, agents, administrators and anonymous visitors share the same endpoints and the same objects (orders, tickets, invoices, vehicles), while objects move through business states such as \emph{created}, \emph{submitted}, \emph{approved} and \emph{paid}. In this setting, the most serious flaws are not malformed inputs but \emph{wrong decisions}: an actor reads or changes an object that belongs to someone else, calls a function reserved for a higher role, sees or sets a property they should not, crosses a tenant boundary, or pushes an object through a transition the business never allows. The OWASP API Security Top 10 (2023) lists broken object-level authorization as its first risk and also names broken object-property-level authorization, broken function-level authorization, and unrestricted access to sensitive business flows \cite{owasp2023}.
+
+Automated testing of such flaws is still difficult. The pain points that motivate this project are:
+\begin{enumerate}
+    \item \textbf{State-space explosion in multi-actor workflows.} With several actors, objects, tenants and states, the number of possible request sequences grows combinatorially. Without a state-aware plan, most generated requests violate a business rule and are rejected at once, so a scanner stays in shallow endpoint checks and wastes its request budget.
+    \item \textbf{Semantic inadequacy of schema-based testing.} An OpenAPI document gives types and paths. It does not say who owns an object, which role may call an operation, which tenant an object belongs to, or which state transitions are valid. Tools that rely on the schema and on HTTP status codes cannot generate the cross-session test cases needed for BOLA or privilege escalation, and they misjudge APIs that return \code{200 OK} with an error payload.
+    \item \textbf{Risk and unreliability of free-form AI test generation.} LLM-based planners can hallucinate endpoints, parameters and preconditions, are not reproducible, and, without execution protection, may issue destructive requests. Responses returned by the target can also inject instructions into the planner's context.
+    \item \textbf{Lack of a controlled benchmark.} The vulnerable-by-design applications commonly used in the literature (e.g. crAPI) have no tenant model and no \emph{benign twins}, so false-positive behaviour cannot be measured on multi-tenant stateful scenarios (see Chapter~\ref{sec:related}).
+\end{enumerate}
+
+\subsection{General objective}
+Design, implement, and evaluate a \textbf{controlled, stateful and replayable framework} that tests Web/API targets, inside an authorized lab, for authorization and business-logic flaws. The framework learns the application context (roles, sessions, objects, tenants, business states) from an OpenAPI specification, passive traffic and an environment inventory; generates targeted cross-actor and cross-state probes; and issues verdicts with reproducible, effect-based evidence and a low false-positive rate.
+
+The project is organized in two phases. \textbf{Phase 1} (this report and the Capstone/DATN) builds the deterministic foundation: survey, taxonomy, safety gateway, model synthesis, template-based probes, oracles, and an evaluation harness with ground truth. \textbf{Phase 2} adds an AI-assisted planner/ranker on top of the Phase~1 infrastructure and compares it with the Phase~1 baselines.
+
+\subsection{Detailed objectives}
+The objectives follow the research questions frozen in the project boundary (RQ1--RQ3 are addressed in Phase~1; RQ2 is prepared in Phase~1 and answered in Phase~2).
+
+\begin{description}
+    \item[O1 -- Survey and boundary.] Survey the REST testing and API-security literature, freeze the vulnerability taxonomy (families F1--F5), the threat model, and the Phase~1 boundary.
+    \item[O2 -- Safety gateway.] Build a default-deny gateway so that every outbound request is checked against an allowlist generated from the OpenAPI document, counted against budgets, written to an audit record before it is sent, and stoppable by a kill switch.
+    \item[O3 -- Input ingestion.] Normalize the three inputs (OpenAPI, HAR, inventory) into typed operations, events and actors, treating every HAR as untrusted input.
+    \item[O4 -- RSO and state modeling (RQ1).] Synthesize, in a semi-automated way and with human validation, a machine-readable Role--Session--Object topology and a business state graph, with provenance and an \code{inferred}/\code{confirmed} status on every element.
+    \item[O5 -- Probes and oracles (RQ3).] Generate deterministic probes for F1--F5 and judge them with differential-authorization, property-policy and state-invariant oracles that require effect evidence.
+    \item[O6 -- Evaluation and Phase-2 readiness (RQ2 infrastructure).] Build a lab benchmark with white-box ground truth and benign twins, deterministic baselines, replayable sequences, budget accounting, and metrics (precision, recall, false-positive rate, coverage).
+\end{description}
+
+\noindent For the Đồ án chuyên ngành, the target is O1--O3 completed, O4 designed with an initial implementation, and O5--O6 designed with the evaluation harness and ground truth in place. O4--O6 are completed in the graduation project.
+
+\subsection{Scope}
+\begin{table}[h]
+\centering
+\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+\textbf{In scope} & \textbf{Out of scope (non-goals)} \\
+\midrule
+Flaw families F1 (BOLA), F2 (BFLA), F3 (BOPLA: excessive exposure and mass assignment), F4 (tenant isolation), F5 (workflow state-transition violations) &
+Broken authentication (OTP brute force, JWT forgery, login bypass); injection, XSS, SSRF; volume, rate and automation abuse (conflicts with gateway budgets) \\
+Black-box testing of REST/JSON HTTP APIs, with OpenAPI, HAR and inventory as the only inputs &
+White-box analysis, GraphQL and gRPC, reconnaissance and OSINT (WSTG-INFO), production systems \\
+Authorized lab targets: crAPI, TenantDesk, Shopflow and a custom application, with synthetic accounts &
+Any target without authorization, real user data \\
+Deterministic template mutation; semi-automated modeling with human review &
+LLM planning, AI ranking, prompt optimization, AI-vs-baseline comparison (Phase~2) \\
+\bottomrule
+\end{tabularx}
+\caption{Scope of Phase 1}
+\label{tab:scope}
+\end{table}
+
+\subsection{Challenges and proposed solutions}
+\begin{table}[h]
+\centering
+\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.27\textwidth}X}
+\toprule
+\textbf{Challenge} & \textbf{Proposed solution} \\
+\midrule
+State-space explosion & Typed RSO model and business state graph; sequences built from producer--consumer dependencies and HAR-observed valid flows; template mutation per family instead of blind fuzzing; per-run budgets. \\
+OpenAPI does not carry ownership, roles or states & Add HAR traffic and an environment inventory; keep inferred rules as \code{inferred} until probe evidence or a human confirms them (``observed is not normative''). \\
+False positives from status-code oracles & A violation needs effect evidence (response body, before/after state); unknown policy gives \code{needs\_review}, never a guess; calibration of safe-response signatures before probing. \\
+Safety of active testing & One outbound path through the gateway client; default-deny allowlist generated from OpenAPI; write-ahead audit; destructiveness tags; fail-closed behaviour. \\
+Reproducibility & Deterministic analyzers (same inputs, byte-identical artifacts); hashed inputs; frozen, versioned model; replay scripts. \\
+Evaluation without leakage & Ground truth lives only on the lab side; labels never enter requests, HAR or system artifacts and are joined after execution. \\
+\bottomrule
+\end{tabularx}
+\caption{Main challenges and the corresponding design decisions}
+\label{tab:challenges}
+\end{table}
+
+\subsection{Structure of the report}
+Chapter~\ref{sec:background} gives the required background. Chapter~\ref{sec:related} surveys related work as a taxonomy and states what remains unsolved. Chapter~\ref{sec:solution} presents the proposed architecture, technology stack, pipeline, and the justification and ownership of each part. Chapter~\ref{sec:impl} reports the initial implementation, and Chapter~\ref{sec:eval} the evaluation design and benchmark. Chapter~\ref{sec:conclusion} concludes and outlines the plan for the graduation project.

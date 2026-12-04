@@ -1,0 +1,163 @@
+\section{Proposed solution}
+\label{sec:solution}
+
+\subsection{Overview and system boundary}
+The system tests a Web/API target for F1--F5 flaws. It accepts exactly \textbf{three inputs}: (1)~OpenAPI specification(s), (2)~passive HTTP traffic captures (HAR), and (3)~an environment inventory (hosts, actors, credential sources). Ownership, roles, state rules, dependencies and field sensitivity are \emph{inferred} and carried as \code{inferred} until a probe or a human confirms them. The outputs are findings (\code{violation | safe | needs\_review}) with redacted evidence, before/after state and a replay script, a frozen versioned model, a review queue, and HAR/JSONL exports.
+
+The boundary between the tool and the lab is strict. The lab side (cyber-range applications, a recorder that produces HAR for apps without a front end, white-box ground truth, and the evaluator) never feeds labels into a request, a HAR or a system artifact; the tool never reads lab policy or ground truth. The evaluator joins ground truth only \emph{after} a run.
+
+\subsection{Architecture}
+Dependencies point downward only, and stages communicate through the store and run-folder files rather than calling each other (Table~\ref{tab:layers}).
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabularx}{\textwidth}{lX>{\raggedright\arraybackslash}p{0.3\textwidth}}
+\toprule
+\textbf{Layer} & \textbf{Responsibility} & \textbf{Modules} \\
+\midrule
+L7 Orchestration & Run lifecycle, stage sequencing, review and control surface & \code{pipeline}, \code{cli}, \code{control} \\
+L6 Judgement & Decide \code{violation/safe/needs\_review} from evidence and the frozen model & \code{oracle}, findings \\
+L5 Testing & Produce valid state and targeted probes & \code{planting}, \code{inference}, \code{probes} \\
+L4 Model & Versioned, immutable representation read by the oracle & \code{model} \\
+L3 Safety and transport & Decide which requests may leave, and send them & \code{allowlist}, \code{gateway}, \code{proxy/normalizer}, \code{client} \\
+L2 Understanding & Turn the three inputs into typed structure & \code{spec}, \code{ingest}, \code{inventory} \\
+L1 Persistence & Durable, append-only evidence & \code{store} \\
+L0 Common & Dependency-free utilities (types, hashing, redaction, ids, config) & \code{common} \\
+\bottomrule
+\end{tabularx}
+\caption{Layered architecture}
+\label{tab:layers}
+\end{table}
+
+\subsection{Technology stack}
+\begin{table}[h]
+\centering
+\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.27\textwidth}X}
+\toprule
+\textbf{Concern} & \textbf{Choice} \\
+\midrule
+Language and packaging & Python $\geq$ 3.11, \code{setuptools}, \code{pytest} for tests \\
+Persistence & SQLite behind a narrow \code{Store} adapter, with a durable group-commit writer \\
+Control API and review UI & FastAPI \\
+Lab traffic recorder & mitmproxy (lab tooling only, outside the system boundary) \\
+Config and parsing & PyYAML for configuration and inventory; \code{defusedxml} for safe parsing of XML exports (Burp) \\
+Optional capture assistant & Playwright (state-aware crawler for apps with a front end) \\
+Lab environment & Docker Compose; crAPI, TenantDesk, Shopflow and a custom multi-tenant application \\
+\bottomrule
+\end{tabularx}
+\caption{Technology stack}
+\label{tab:stack}
+\end{table}
+
+\subsection{Pipeline}
+Figure~\ref{fig:pipeline} and Table~\ref{tab:stages} show the ten stages. Stages S1--S3 and S6, S9, S10 generate no traffic; S4, S5, S7 and S8 send traffic only through the gateway client.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  node distance=4mm,
+  st/.style={draw, rounded corners, minimum width=14mm, minimum height=9mm, font=\scriptsize, align=center},
+  tr/.style={st, fill=gray!15},
+  arr/.style={->, >=stealth}]
+  \node[st] (s1) {S1\\ingest};
+  \node[st, right=of s1] (s2) {S2\\analyze};
+  \node[st, right=of s2] (s3) {S3\\allowlist};
+  \node[tr, right=of s3] (s4) {S4\\plant};
+  \node[tr, right=of s4] (s5) {S5\\infer};
+  \node[st, below=8mm of s1] (s6) {S6\\freeze\\model$_N$};
+  \node[tr, right=of s6] (s7) {S7\\calibrate};
+  \node[tr, right=of s7] (s8) {S8\\probe};
+  \node[st, right=of s8] (s9) {S9\\oracle};
+  \node[st, right=of s9] (s10) {S10\\report};
+  \draw[arr] (s1)--(s2); \draw[arr] (s2)--(s3); \draw[arr] (s3)--(s4); \draw[arr] (s4)--(s5);
+  \draw[arr] (s5.south) -- ++(0,-3mm) -| ($(s6.north)+(0,3mm)$) -- (s6.north);
+  \draw[arr] (s6)--(s7); \draw[arr] (s7)--(s8); \draw[arr] (s8)--(s9); \draw[arr] (s9)--(s10);
+\end{tikzpicture}\vspace{9mm}
+\caption{Pipeline stages. Shaded stages send traffic (only through the gateway client).}
+\label{fig:pipeline}
+\end{figure}
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabularx}{\textwidth}{lXl}
+\toprule
+\textbf{Stage} & \textbf{Purpose} & \textbf{Traffic / gate} \\
+\midrule
+S1 ingest + inventory & Import OpenAPI, HAR (later Burp) as events with \code{origin=import}; load actors and hosts & No; deterministic, hashed \\
+S2 analyze & Operation classes, field classes, producer--consumer dependency graph, observed flows & No; deterministic \\
+S3 allowlist & Generate the per-target allowlist from the OpenAPI document & No; deterministic \\
+S4 plant & Create objects with a known owner through valid flows and HAR templates & Yes; allowlist, budgets \\
+S5 infer & GET-first observation, response footprints, normalized/block hashing, destructiveness tags & Yes; allowlist, budgets \\
+S6 freeze & Freeze the inferred RSO model and state graph as an immutable version & No; immutable \\
+S7 calibrate & Learn what a safe response looks like for each operation & Yes \\
+S8 probe & Template mutation for F1--F5 against the frozen model & Yes; reset or isolation \\
+S9 oracle & Differential, property-policy and state-invariant judgement & No; reads only the frozen model and \code{forwarded} events \\
+S10 report & Findings, evidence, replay scripts, review queue & No \\
+\bottomrule
+\end{tabularx}
+\caption{Pipeline stages}
+\label{tab:stages}
+\end{table}
+
+\subsection{Solution by component}
+\medskip\noindent\textbf{Ingestion and inventory (answers RQ1, input side).} The spec loader normalizes OpenAPI into operations. The HAR importer parses defensively (size limits, no execution) and maps entries to actors by matching identifiers and token patterns from the inventory; tokens are decoded in memory and never persisted. Imported traffic is \emph{evidence}, not forwarded traffic: it feeds inference and HAR coverage but is excluded from oracle verdicts and the safety measure.
+
+\medskip\noindent\textbf{Safety gateway.} The policy engine is a pure function \code{decide(request, allowlist, config)} that performs no network I/O and is separated from any transport; budgets (maximum requests per run, rate, concurrency) are enforced by the transport adapter around it. Out-of-scope hosts are blocked, undocumented operations follow an explicit policy (\code{block} by default; unset refuses to start), and approvals come only from pre-configured patterns. A request is sent only after the audit record is committed (fail-closed). Operations carry a destructiveness tag (\code{read}, \code{create}, \code{mutate}, \code{terminal}) that drives ordering and budgets.
+
+\medskip\noindent\textbf{RSO and state-graph synthesis (RQ1).} From OpenAPI the analyzer builds an operation--resource graph $G_A=(O,R,E)$ with producer--consumer edges; from HAR it reconstructs per-actor sequences, identifier flow, and observed state changes. These are merged into the RSO topology and an \emph{observed} state graph. The approach is deliberately semi-automated: every element has provenance and a status, observation can only \emph{propose} a rule, and promotion needs probe evidence or human confirmation. The result is serialized (YAML/JSON), reviewed, and frozen as \code{model\_vN}.
+
+\medskip\noindent\textbf{Probes (stateful test generation).} Phase~1 generation is deterministic template mutation from the taxonomy, not fuzzing and not ML: object-ID swap across sessions (F1), cross-role function calls (F2), field-set read and write checks (F3), cross-tenant read and list (F4), and illegal-transition attempts (F5). After any probe with an observed effect, the affected object is reset or re-planted; every run records its isolation mode.
+
+\medskip\noindent\textbf{Oracles (RQ3).} Verdicts use the three oracle types of Chapter~\ref{sec:background}. The decision rule for deny checks is: the test actor's outcome is \emph{safe} if the status is \code{401}, \code{403} or \code{404} and the body carries no data of the object and no state change is observed; it is a \code{violation} if the operation succeeds with the object's data or changes state; any case whose expected access is $\bot$ is \code{needs\_review}. Safe-response signatures come from calibration (S7) so that APIs that answer \code{200} with an error body are not misjudged.
+
+\medskip\noindent\textbf{Preparation for RQ2.} Phase~1 does not contain the AI planner. It provides what the planner will need: typed workflows, replayable sequences, state reset, request-budget accounting, sequence logs, coverage measurement, ground-truth scenarios and deterministic baselines (manual/Burp checklist, role-matrix regression, random state-unaware mutation, schema-based negative testing).
+
+\subsection{Design invariants}
+Key invariants are: two kinds of state machine that are never mixed (ground-truth model on the lab side, inferred model in the tool); observed is not normative; build phase and probe phase are separate and probes never write to the model; a violation needs effect evidence; unknown is not deny; one outbound path (no other module imports an HTTP library); gateway verdicts are not target verdicts; raw-body hash is computed before redaction; determinism (same inputs give byte-identical analyzer artifacts); and safety fails closed.
+
+\subsection{Justification and ownership}
+\label{sec:ownership}
+\medskip\noindent\textbf{Justification of main decisions.}
+\begin{table}[h]
+\centering
+\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.22\textwidth}>{\raggedright\arraybackslash}p{0.24\textwidth}X}
+\toprule
+\textbf{Decision} & \textbf{Alternative} & \textbf{Justification} \\
+\midrule
+Three inputs only (OpenAPI, HAR, inventory) & Source code or DB access & Keeps the tool black-box and applicable to real targets; OpenAPI and HAR are the artifacts a tester actually has. \\
+Semi-automated RSO/state synthesis with human review & Fully automatic inference & Ownership and business rules are not recoverable from schemas; claiming full automation would give unverifiable models and false positives. \\
+Deterministic template mutation in Phase 1 & Fuzzing or LLM generation now & Reproducible baselines are needed before an AI planner can be measured; avoids hallucinated requests. \\
+Differential, effect-based oracles & Status-code checks & Status codes are the main source of false positives in the surveyed tools (e.g.\ \code{200} with an error body). \\
+Pure-function gateway + single client path & Proxy-embedded policy & Testable in isolation, transport-agnostic, and enforces safety structurally. \\
+SQLite behind an adapter & Server DB, message queue & Single-node, append-only evidence is enough for a lab; the adapter keeps a later change cheap. \\
+Ground truth kept outside the tool & Labels in test inputs & Prevents leakage and makes precision/recall credible. \\
+\bottomrule
+\end{tabularx}
+\caption{Justification of main design decisions}
+\label{tab:justify}
+\end{table}
+
+\medskip\noindent\textbf{Ownership: own work versus reused components.} The team's own contributions are the safety gateway and allowlist generator, the normalizer and gateway client design, HAR and inventory ingestion, the RSO and state-graph model, the probe templates and oracles, the evaluation harness, and the ground-truth catalogs for the lab applications. Reused components are mitmproxy (recorder only), FastAPI, PyYAML, SQLite, Playwright (optional), and the vulnerable-by-design application crAPI. Ideas adapted from the literature (producer--consumer dependency inference from RESTler, user-namespace and slicing/splicing ideas from RESTler and EvoMaster, the self-correcting graph from Morest) are re-implemented, not copied, and are cited.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.34\textwidth}X}
+\toprule
+\textbf{Module / work package} & \textbf{Owner} \\
+\midrule
+Survey, taxonomy, boundary (O1) & \todo{name} \\
+Gateway, allowlist, store (O2) & \todo{name} \\
+HAR, inventory and spec ingestion (O3) & \todo{name} \\
+RSO and state-graph synthesis (O4) & \todo{name} \\
+Probes and oracles (O5) & \todo{name} \\
+Lab apps, ground truth, evaluation (O6) & \todo{name} \\
+\bottomrule
+\end{tabularx}
+\caption{Ownership of work packages (to be completed by the team)}
+\label{tab:owners}
+\end{table}

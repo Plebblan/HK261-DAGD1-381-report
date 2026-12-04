@@ -1,0 +1,61 @@
+\section{Evaluation and benchmark}
+\label{sec:eval}
+
+No detector results exist yet, because probes and oracles are not implemented (Chapter~\ref{sec:impl}). This chapter therefore fixes the evaluation \emph{design}: what is measured, against what truth, with which baselines, and under which protocol, so that results can be added without changing the method. \todo{Fill Tables~\ref{tab:baselines} and \ref{tab:results} once the oracles run.}
+
+\subsection{Research questions and hypotheses to test}
+\begin{description}
+    \item[RQ1] Can RSO topologies and business state graphs be synthesized from OpenAPI and traffic with human validation? \emph{Measure:} agreement of the inferred RSO decisions with the ground-truth RSO cases (false allow, false deny, share of cases left unresolved), and the amount of human correction needed.
+    \item[RQ2] (Phase~2) Does an AI planner find more valid violations than the baselines under the same request budget? Phase~1 supplies the budgeted baselines and the replay infrastructure.
+    \item[RQ3] Do the differential and state-invariant oracles detect planted flaws with few false positives? \emph{Measure:} precision, recall and false-positive rate on planted and benign cases.
+\end{description}
+
+\subsection{Benchmark targets and ground truth}
+The benchmark consists of crAPI, TenantDesk, Shopflow and the custom application. Ground truth is white-box and evaluator-only. It contains three kinds of artifacts per target: \emph{RSO cases} (session $\times$ operation $\times$ applicable seeded object, with expected allow/deny, role, tenant, owner and policy reason); \emph{flow cases} (ordered steps with transition identifiers, pre- and postconditions, invariants and same-object lineage); and \emph{flaw cases} labelled with a family (F1--F5), an oracle type, and, for the multi-tenant apps, benign counterparts. Conditional policy rules get \code{expected\_access: null} and are surfaced for review instead of being scored. Planted-flaw labels are never passed to the generator or to the runtime, and the suite compiler refuses to truncate silently when a size cap is exceeded.
+
+\subsection{Baselines}
+\begin{table}[h]
+\centering
+\small
+\begin{tabularx}{\textwidth}{lXl}
+\toprule
+\textbf{Baseline} & \textbf{Description} & \textbf{Phase} \\
+\midrule
+B1 Manual / Burp checklist & Hand-run authorization checks following WSTG-ATHZ-02 & 1 \\
+B2 Role-matrix regression & Replay each operation under every role from the matrix & 1 \\
+B3 Random, state-unaware mutation & Mutate requests without the state model & 1 \\
+B4 Schema-based negative testing & Schemathesis-style property-based tests from OpenAPI & 1 \\
+B5 EvoMaster security phase & Strongest automated differential competitor & 1--2 \\
+AI planner/ranker & LLM-assisted sequence prioritization & 2 \\
+\bottomrule
+\end{tabularx}
+\caption{Baselines for comparison}
+\label{tab:baselines}
+\end{table}
+
+\subsection{Metrics}
+Following the project's metric priority: (1)~\textbf{precision and false-positive cost}, the primary objective, where unmatched and benign findings count as false positives; (2)~\textbf{evidence completeness}, since a finding is confirmed only if the required oracle evidence is present; (3)~\textbf{RSO decision quality}, i.e.\ false allow, false deny, and precision/recall by relation or decision class; (4)~\textbf{recall per family} F1--F5; (5)~\textbf{coverage} of operations, roles and states, and the share of requests that are \emph{valid} (not rejected by a precondition) per request budget; and (6)~\textbf{safety}, the number of requests blocked or forwarded outside the allowlist, which must be zero. Unresolved conditional rules are excluded from binary scoring and listed for review. A \code{negative} row in the report is an evaluation outcome or a review candidate, not a proof of safety.
+
+\subsection{Protocol}
+Each configuration runs on a freshly reset target, with a fixed request budget, at least ten repetitions with different seeds, and 95\% confidence intervals, following the precedent of the REST fuzzer comparison in \cite{zhang2023open}. Runs record the isolation mode, the hash of every input and of the frozen model, and a replay script, so every finding is reproducible. The evaluator joins ground truth only after execution and writes metrics JSON, an HTML report with matched and unmatched outcomes, and a persistent review queue to which a human can append \code{reviewer}, \code{decision} and \code{notes} without losing history.
+
+\subsection{Result tables (to be completed)}
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Method} & \textbf{Precision} & \textbf{Recall} & \textbf{FPR} & \textbf{Valid-request rate} \\
+\midrule
+B2 Role-matrix & \todo{--} & \todo{--} & \todo{--} & \todo{--} \\
+B4 Schema-based & \todo{--} & \todo{--} & \todo{--} & \todo{--} \\
+B5 EvoMaster & \todo{--} & \todo{--} & \todo{--} & \todo{--} \\
+\textbf{This project (Phase 1)} & \todo{--} & \todo{--} & \todo{--} & \todo{--} \\
+\bottomrule
+\end{tabular}
+\caption{Aggregated results across lab targets (placeholder)}
+\label{tab:results}
+\end{table}
+
+\subsection{Threats to validity}
+The benchmark applications are small and planted flaws may be easier than real ones (external validity); white-box ground truth is authored by the same team that builds the tool (construction validity), which is why labels are isolated and later reviewed by the supervisor; the inventory and human validation of the model can leak knowledge, so the amount of human input is reported as a measured cost; and results on a single-node lab need not hold under concurrency.
